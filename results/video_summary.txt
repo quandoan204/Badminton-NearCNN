@@ -1,0 +1,7 @@
+﻿Near court only | Auto
+FPS 25.000000 | frames 15000
+Switch times (s) 250.000
+Luot 01 | [0.000, 250.000) s | valid 5704/6250 | interpolated 633 | peak 90.59 s/m2
+Luot 02 | [250.000, 600.000) s | valid 8563/8750 | interpolated 313 | peak 158.06 s/m2
+NearCNN V3.1 + masked input | CPU | Large | input 416x256 | weights Large/near.npz
+End-to-end CPU including video export: 710.08 s, 21.12 FPS
