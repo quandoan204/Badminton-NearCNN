@@ -29,6 +29,38 @@ Nếu đã cài môi trường của nhóm, mở Anaconda Prompt tại thư mụ
 - `pipeline.py` phối hợp nhận diện và theo dõi. Hệ thống ước lượng điểm chân từ đáy khung bao, xử lý các khoảng mất dấu ngắn và chiếu về tọa độ sân.
 - `segments.py` tách lượt và chọn điểm ở nửa sân gần. `palette.py` tích lũy mật độ thời gian. Kết quả có thể gồm cả thời gian nghỉ.
 
+## Nguồn dữ liệu và cách chọn người ở sân gần
+
+Nhóm sử dụng [Badminton v1 – badminton cv trên Roboflow Universe](https://universe.roboflow.com/object-detection-bounding-box-prjbe/badminton-crsqf-dvmno/dataset/1), workspace `object-detection-bounding-box-prjbe`, theo giấy phép [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Bản xuất có 9.900 ảnh và ba lớp người, vợt, cầu. YOLOv8 là định dạng tệp nhãn của bản xuất. Nhóm huấn luyện NearCNN Medium và Large từ đầu bằng PyTorch.
+
+**Đối chiếu dữ liệu.** Cả 9.627 ảnh trong bộ `player_detection_v2` đều trùng từng byte với ít nhất một ảnh trong bản xuất gốc theo SHA-256. Khi so sánh toàn bộ khung người (lớp 0) với sai số tối đa 0,00001 cho từng tọa độ chuẩn hóa, nhóm ghi nhận 9.556 ảnh khớp nhãn, 69 ảnh khác nhãn và 2 ảnh có nhãn gốc không đọc được theo cấu trúc 5 cột. Phép so sánh này chưa xác định nguyên nhân thay đổi nhãn hoặc cách tác giả tạo nhãn ban đầu.
+
+**Từ hai người đến một mục tiêu.** Với góc quay cố định từ cuối sân, người ở gần thường có điểm chân thấp hơn trong ảnh. [Bộ đọc dữ liệu](dataset.py) giữ ảnh có đúng hai khung người hợp lệ, tính vị trí đáy mỗi khung bằng `cy + h/2` và chọn khung có đáy thấp hơn trên ảnh. Hai đáy phải cách nhau ít nhất 4,5% chiều cao ảnh. Bước lọc loại 17 ảnh trong tập kiểm định.
+
+| Tập | Số ảnh sử dụng | Mục đích |
+|---|---:|---|
+| Train | 7.710 | Học trọng số |
+| Validation | 938 | Chọn mô hình và epoch |
+| Test | 962 | Đánh giá mô hình đã chọn |
+| **Tổng** | **9.610** | |
+
+## Kiến trúc NearCNN
+
+![Kiến trúc NearCNN Large](results/architecture.png)
+
+Trong [kiến trúc Large](architecture.py), các lớp tích chập và khối kết nối tắt trích xuất đặc trưng cục bộ. Nhánh ngữ cảnh thu nhỏ bản đồ đặc trưng để quan sát vùng rộng hơn, rồi phóng to để ghép với đặc trưng cục bộ và lưới tọa độ. Mỗi ô trên lưới 32 × 52 dự đoán điểm hiện diện và bốn giá trị mô tả khung bao. Điểm giữa cạnh dưới của khung được dùng để ước lượng vị trí chân trên sân.
+
+## Quá trình huấn luyện
+
+![Loss, IoU và F1 qua từng epoch của Medium và Large](results/training.png)
+
+[Chương trình huấn luyện](train_v3.py) lật ngang ngẫu nhiên và thay đổi độ sáng, độ tương phản của ảnh train. Mỗi epoch, nhóm lưu trọng số khi trung bình cộng của F1 và IoU trung bình trên validation tăng. Sau 7 epoch liên tiếp không cải thiện, chương trình dừng.
+
+- **Medium** lưu trọng số ở epoch 14 và dừng sau 21 epoch.
+- **Large** lưu trọng số ở epoch 17 và dừng sau 24 epoch.
+
+Ở cuối quá trình huấn luyện Large, loss trên tập train tiếp tục giảm trong khi loss trên validation có xu hướng tăng. Đây là dấu hiệu có thể xảy ra quá khớp. Tại epoch được chọn, Large đạt IoU trung bình cao hơn Medium khoảng 0,79 điểm phần trăm, với thời gian suy luận CPU mỗi ảnh gấp khoảng 3,17 lần trong phép đo của nhóm.
+
 ## Kết quả đã ghi nhận
 
 | Mô hình | F1 trên 938 ảnh validation | IoU trung bình | Trung vị suy luận CPU mỗi ảnh |
