@@ -1,0 +1,189 @@
+name: NearCNN Windows
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Check project files
+        shell: python
+        run: |
+          from pathlib import Path
+          import zipfile
+          for file in ('app.py', 'net.py', 'ui.py', 'architecture.py', 'test_v2.py', 'near.npz', 'Large/near.npz'):
+              if not Path(file).is_file():
+                  raise FileNotFoundError(file)
+              if file.endswith('.npz') and not zipfile.is_zipfile(file):
+                  raise ValueError(f'Expected real NPZ weights in {file}')
+
+      - name: Install CPU dependencies
+        shell: cmd
+        run: |
+          python -m pip install "torch>=2.6,<3" --index-url https://download.pytorch.org/whl/cpu || exit /b 1
+          python -m pip install -r requirements.txt "pyinstaller>=6.14,<7" || exit /b 1
+          python -m pip check || exit /b 1
+          python -m unittest test_v2 || exit /b 1
+
+      - name: Prepare entry point and check both models, GUI and MP4
+        shell: python
+        run: |
+          from pathlib import Path
+          import subprocess, sys
+          entry = Path('_near_windows.py')
+          entry.write_text(r"""
+          import os,sys,traceback,multiprocessing
+          if hasattr(sys,"_MEIPASS"):
+              os.chdir(sys._MEIPASS)
+          from pathlib import Path
+
+          def verify():
+              import torch,cv2,numpy as np
+              import app,net,settings,ui,tempfile
+              assert torch.version.cuda is None, 'Expected CPU build'
+              for name,file in [('Large','Large/near.npz'),('Lite','near.npz')]:
+                  model=net.load(settings.HERE/file)
+                  assert net.PROFILE==name
+                  z=net.forward(model,np.zeros((1,net.H,net.W,3),np.uint8))
+                  assert z.shape==(1,net.Y,net.X,5) and np.isfinite(z).all()
+              with tempfile.TemporaryDirectory() as d:
+                  file=str(Path(d)/'test.mp4')
+                  v=cv2.VideoWriter(file,cv2.VideoWriter_fourcc(*'mp4v'),25,(320,180))
+                  try:
+                      assert v.isOpened()
+                      for _ in range(4):v.write(np.zeros((180,320,3),np.uint8))
+                  finally:v.release()
+                  c=cv2.VideoCapture(file)
+                  try:assert c.read()[0]
+                  finally:c.release()
+              root=app.tk.Tk()
+              root.withdraw()
+              try:
+                  a=app.App(root)
+                  for a.light in (False,True):
+                      photo=app.ImageTk.PhotoImage(ui.render(a,1000,674))
+                      assert photo.width()==1000
+                  root.update_idletasks()
+              finally:root.destroy()
+
+          if __name__=='__main__':
+              multiprocessing.freeze_support()
+              if sys.stdout is None:sys.stdout=open(os.devnull,'w')
+              if sys.stderr is None:sys.stderr=open(os.devnull,'w')
+              os.environ.update(CUDA_VISIBLE_DEVICES='-1',OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1')
+              checking=sys.argv[1:2]==['--check']
+              report=Path(sys.argv[2]) if checking else Path.home()/'NearCNN-error.txt'
+              try:
+                  import torch
+                  if checking:
+                      verify()
+                      report.write_text('OK CPU Large Lite Tk MP4',encoding='utf8')
+                  else:
+                      import ctypes,app
+                      try:ctypes.windll.shcore.SetProcessDpiAwareness(1)
+                      except Exception:pass
+                      root=app.tk.Tk()
+                      window=app.App(root)
+                      root.mainloop()
+              except Exception:
+                  report.write_text(traceback.format_exc(),encoding='utf8')
+                  if not checking:
+                      import ctypes
+                      ctypes.windll.user32.MessageBoxW(None,'Xem lỗi tại '+str(report),'NearCNN',16)
+                  sys.exit(1)
+          """.lstrip(), encoding='utf-8')
+          subprocess.run([sys.executable, str(entry), '--check', 'source-check.txt'], check=True, timeout=240)
+
+      - name: Package the app
+        shell: python
+        run: |
+          import subprocess, sys
+          subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
+              '--noupx', '--onedir', '--windowed', '--name', 'NearCNN',
+              '--hidden-import', 'architecture', '--hidden-import', 'PIL._tkinter_finder',
+              '--add-data', 'near.npz;.', '--add-data', 'Large/near.npz;Large',
+              '_near_windows.py'], check=True)
+
+      - name: Test the extracted ZIP outside the project
+        shell: python
+        run: |
+          import os, tempfile, subprocess, zipfile
+          from pathlib import Path
+          folder = Path('dist/NearCNN')
+          (folder/'README.txt').write_text(
+              'Giai nen toan bo ZIP. Mo NearCNN.exe va giu nguyen thu muc _internal.\n'
+              'Chon video MP4 quay co dinh tu cuoi san. Thu 30 giay truoc.\n'
+              'Ket qua: %USERPROFILE%\\BadmintonHeatmap\\Results\n'
+              'Commit: '+os.environ['GITHUB_SHA'], encoding='utf-8')
+          archive = Path('NearCNN_Windows.zip')
+          with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=4) as z:
+              for f in folder.rglob('*'):
+                  if f.is_file():
+                      z.write(f, f.relative_to(folder.parent))
+          env = {k:v for k,v in os.environ.items() if not k.upper().startswith(
+              ('PYTHON','CONDA','VIRTUAL_ENV','TCL_', 'TK_'))}
+          win = Path(os.environ.get('SystemRoot') or os.environ['WINDIR'])
+          env['PATH'] = os.pathsep.join([str(win/'System32'), str(win)])
+          with tempfile.TemporaryDirectory() as temp:
+              with zipfile.ZipFile(archive) as z:
+                  z.extractall(temp)
+              app = Path(temp)/'NearCNN'
+              report = Path(temp)/'check.txt'
+              result = subprocess.run([str(app/'NearCNN.exe'), '--check', str(report)],
+                  cwd=app, env=env, timeout=240)
+              msg = report.read_text(encoding='utf8') if report.exists() else 'No test report'
+              print(msg)
+              if result.returncode or msg != 'OK CPU Large Lite Tk MP4':
+                  raise RuntimeError('Packaged app failed its tests')
+          print('ZIP size:', archive.stat().st_size)
+
+      - name: Save tested Windows ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: NearCNN-tested
+          path: NearCNN_Windows.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    needs: windows
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: NearCNN-tested
+      - name: Create a draft release for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="windows-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          url=$(gh release create "$tag" NearCNN_Windows.zip --draft --target "$GITHUB_SHA" \
+            --title "NearCNN Windows x64 · CPU · #${GITHUB_RUN_NUMBER}" \
+            --notes "Tải NearCNN_Windows.zip, giải nén toàn bộ rồi mở NearCNN.exe. Giữ nguyên thư mục _internal. Chọn video MP4 đánh đơn có góc quay cố định và thử 30 giây trước.")
+          echo "### [Mở bản nháp NearCNN Windows]($url)" >> "$GITHUB_STEP_SUMMARY"
